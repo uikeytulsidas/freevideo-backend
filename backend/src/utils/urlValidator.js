@@ -36,6 +36,15 @@ function validatePublicUrl(value) {
     return { ok: false, message: 'Local/private URLs are not allowed.' };
   }
 
+  if (parsed.hostname === 'twitch.tv' || parsed.hostname.endsWith('.twitch.tv')) {
+    const clip = parsed.hostname === 'clips.twitch.tv'
+      ? /^\/[\w-]+\/?$/
+      : /^\/[\w-]+\/clip\/[\w-]+\/?$/;
+    if (!clip.test(parsed.pathname)) {
+      return { ok: false, message: 'Please share a published Twitch clip.' };
+    }
+  }
+
   const hostAllowed = SUPPORTED_HOSTS.some(
     (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`)
   );
