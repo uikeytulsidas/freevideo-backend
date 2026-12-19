@@ -1,4 +1,4 @@
-const { ALLOW_UNLISTED_SITES } = require('../config');
+const { MAX_URL_LENGTH } = require('../config');
 const { SUPPORTED_HOSTS } = require('../constants/platforms');
 
 function isPrivateOrLocalHost(hostname) {
@@ -17,7 +17,7 @@ function isPrivateOrLocalHost(hostname) {
 }
 
 function validatePublicUrl(value) {
-  if (!value || typeof value !== 'string') {
+  if (!value || typeof value !== 'string' || value.length > Math.min(MAX_URL_LENGTH || 2048, 4096)) {
     return { ok: false, message: 'Video URL is required.' };
   }
 
@@ -28,8 +28,8 @@ function validatePublicUrl(value) {
     return { ok: false, message: 'Please enter a valid URL.' };
   }
 
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    return { ok: false, message: 'Only HTTP and HTTPS URLs are allowed.' };
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    return { ok: false, message: 'Use a public HTTPS link without credentials.' };
   }
 
   if (isPrivateOrLocalHost(parsed.hostname)) {
@@ -49,11 +49,11 @@ function validatePublicUrl(value) {
     (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`)
   );
 
-  if (!hostAllowed && !ALLOW_UNLISTED_SITES) {
+  if (!hostAllowed) {
     return {
       ok: false,
       message:
-        'This platform is not enabled yet. Enable ALLOW_UNLISTED_SITES=true only if you want yt-dlp to try other public sites.',
+        'Choose a listed platform.',
     };
   }
 

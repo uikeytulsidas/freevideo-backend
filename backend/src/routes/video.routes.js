@@ -1,5 +1,6 @@
 const express = require('express');
-const { downloadLimiter } = require('../middleware/rateLimit.middleware');
+const { validInput, verifyVisitor, requireTicket } = require('../middleware/requestGuard');
+const { analysisLimiter, downloadLimiter } = require('../middleware/rateLimit.middleware');
 const {
   healthCheck,
   analyzeVideo,
@@ -10,8 +11,8 @@ const {
 const router = express.Router();
 
 router.get('/health', healthCheck);
-router.post('/info', analyzeVideo);
-router.post('/download', downloadLimiter, prepareDownload);
+router.post('/info', analysisLimiter, validInput, verifyVisitor, analyzeVideo);
+router.post('/download', downloadLimiter, validInput, requireTicket, prepareDownload);
 router.get('/file/:filename', downloadFile);
 
 module.exports = router;
