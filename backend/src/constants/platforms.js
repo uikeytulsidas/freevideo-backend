@@ -10,6 +10,14 @@ const SUPPORTED_HOSTS = [
   'dai.ly',
   'reddit.com',
   'redd.it',
+  'pinterest.com',
+  'pin.it',
+  'tiktok.com',
+  'snapchat.com',
+  'linkedin.com',
+  'threads.com',
+  'threads.net',
+  'twitch.tv',
 ];
 
 module.exports = { SUPPORTED_HOSTS };
