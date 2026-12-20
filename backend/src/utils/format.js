@@ -259,12 +259,16 @@ function buildFormatSelector(format, quality) {
 
   const selectedQuality = clampQuality(quality);
 
+  // Prefer a complete MP4 at the selected resolution, including portrait Reels.
+  // When video and audio are separate, explicitly request both streams.
   return [
-    `bv*[height<=${selectedQuality}][ext=mp4]+ba[ext=m4a]`,
+    `b[height=${selectedQuality}][ext=mp4]`,
+    `b[width=${selectedQuality}][height>${selectedQuality}][ext=mp4]`,
+    `bv[height<=${selectedQuality}][ext=mp4]+ba[ext=m4a]`,
     `b[height<=${selectedQuality}][ext=mp4]`,
-    `bv*[height<=${selectedQuality}]+ba`,
+    `bv[height<=${selectedQuality}]+ba`,
     `b[height<=${selectedQuality}]`,
-    'best',
+    'b[ext=mp4]', 'bv+ba', 'b',
   ].join('/');
 }
 

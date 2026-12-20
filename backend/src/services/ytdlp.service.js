@@ -6,6 +6,9 @@ const { promisify } = require("util");
 const { YTDLP_BIN, YTDLP_TIMEOUT_MS } = require("../config");
 
 const execFileAsync = promisify(execFile);
+const ffmpeg = require("@ffmpeg-installer/ffmpeg").path;
+const ffprobe = require("@ffprobe-installer/ffprobe").path;
+const mediaPath = [process.env.PATH, path.dirname(ffmpeg), path.dirname(ffprobe)].join(path.delimiter);
 
 let cachedTool = null;
 
@@ -67,7 +70,7 @@ async function runTool(tool, args, options = {}) {
     maxBuffer: 12 * 1024 * 1024,
     windowsHide: true,
     cwd: path.join(__dirname, "..", ".."),
-    env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+    env: { ...process.env, PATH: mediaPath, PYTHONIOENCODING: "utf-8" },
   });
   if (options.snapshot) {
     const input = task.child.stdin;
@@ -168,7 +171,9 @@ async function runYtDlp(args, options = {}) {
   if (running >= 2) throw Object.assign(new Error("Media worker busy"), { code: "MEDIA_BUSY" });
   running++;
   try {
-    return await execute(args, options);
+    const result = await execute(args, options);
+    if (options.mp4Path) await ensureAudio(options.mp4Path);
+    return result;
   } finally {
     running--;
   }
@@ -248,14 +253,43 @@ function buildDownloadArgs(url, options = {}) {
   return args;
 }
 
+async function audioCodec(file) {
+  const { stdout } = await execFileAsync(ffprobe, [
+    "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+    "-of", "default=nw=1:nk=1", file,
+  ], { windowsHide: true, timeout: 20000 });
+  return stdout.trim();
+}
+
+async function ensureAudio(file) {
+  const codec = await audioCodec(file);
+  if (!codec) throw Object.assign(new Error("Audio stream missing"), { code: "AUDIO_MISSING" });
+  if (codec === "aac") return;
+
+  // Preserve the original video stream and normalize less widely supported audio.
+  const output = file + ".aac.mp4";
+  try {
+    await execFileAsync(ffmpeg, [
+      "-nostdin", "-v", "error", "-i", file, "-map", "0:v:0", "-map", "0:a:0",
+      "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output,
+    ], { windowsHide: true, timeout: YTDLP_TIMEOUT_MS });
+    if (await audioCodec(output) !== "aac") throw new Error("Audio conversion failed");
+    await fs.promises.rename(output, file);
+  } finally {
+    await fs.promises.rm(output, { force: true });
+  }
+}
+
 async function downloadWithYtDlp(url, options = {}) {
   return runYtDlp(buildDownloadArgs(url, options), {
     snapshot: options.snapshot,
+    mp4Path: options.mp4Path,
     timeout: YTDLP_TIMEOUT_MS,
   });
 }
 
 module.exports = {
+  ensureAudio,
   getVideoInfo,
   downloadWithYtDlp,
   checkYtDlp,

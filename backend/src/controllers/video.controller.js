@@ -40,6 +40,12 @@ const ttlMinutes = Number.isFinite(FILE_TTL_MINUTES) && FILE_TTL_MINUTES > 0
   ? Math.min(FILE_TTL_MINUTES, 60) : 60;
 
 function mediaFailure(res, stage, error) {
+  if (error?.code === 'AUDIO_MISSING') {
+    return res.status(422).json({
+      success: false, code: 'AUDIO_MISSING',
+      message: 'No usable audio track was found in the selected video.',
+    });
+  }
   // Don't log source links, command lines, private media URLs or verification data.
   const reason = String(error?.message || '');
   const timeout = error?.timedOut || /timed? out/i.test(reason);
@@ -159,6 +165,7 @@ async function prepareDownload(req, res) {
 
     const options = {
       output: outputTemplate,
+      mp4Path: format === 'mp4' ? path.join(DOWNLOAD_DIR, `${id}.mp4`) : null,
       snapshot,
       noWarnings: true,
       noPlaylist: true,
