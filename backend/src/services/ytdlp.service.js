@@ -1,319 +1,3 @@
-// // const ytDlp = require('yt-dlp-exec');
-
-// // async function getVideoInfo(url) {
-// //   return ytDlp(url, {
-// //     dumpSingleJson: true,
-// //     noWarnings: true,
-// //     noPlaylist: true,
-// //     skipDownload: true,
-// //     preferFreeFormats: true,
-// //   });
-// // }
-
-// // async function downloadWithYtDlp(url, options) {
-// //   return ytDlp(url, options);
-// // }
-
-// // module.exports = {
-// //   getVideoInfo,
-// //   downloadWithYtDlp,
-// // };
-
-
-
-// const path = require('path');
-// const fs = require('fs');
-// const { execFile } = require('child_process');
-// const { promisify } = require('util');
-
-// const { YTDLP_BIN, YTDLP_TIMEOUT_MS } = require('../config');
-
-// const execFileAsync = promisify(execFile);
-
-// let resolvedYtDlp = null;
-// let lastResolveReport = null;
-
-// function splitCommand(command) {
-//   const parts = [];
-//   const regex = /"([^"]+)"|'([^']+)'|(\S+)/g;
-//   let match;
-
-//   while ((match = regex.exec(String(command || '')))) {
-//     parts.push(match[1] || match[2] || match[3]);
-//   }
-
-//   return parts;
-// }
-
-// function localPackageBinary() {
-//   const fileName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-
-//   return path.join(
-//     __dirname,
-//     '..',
-//     '..',
-//     'node_modules',
-//     'yt-dlp-exec',
-//     'bin',
-//     fileName
-//   );
-// }
-
-// function getCandidates() {
-//   const candidates = [
-//     YTDLP_BIN,
-//     'yt-dlp',
-//     'python3 -m yt_dlp',
-//     'python -m yt_dlp',
-//     'py -m yt_dlp',
-//     localPackageBinary(),
-//   ]
-//     .filter(Boolean)
-//     .map((value) => String(value).trim())
-//     .filter(Boolean);
-
-//   return [...new Set(candidates)];
-// }
-
-// function normalizeCandidate(command) {
-//   const parts = splitCommand(command);
-
-//   if (!parts.length) {
-//     return null;
-//   }
-
-//   return {
-//     raw: command,
-//     file: parts[0],
-//     baseArgs: parts.slice(1),
-//   };
-// }
-
-// function cleanErrorText(error) {
-//   const text =
-//     error?.stderr ||
-//     error?.stdout ||
-//     error?.message ||
-//     String(error || '');
-
-//   return String(text)
-//     .replace(/\s+/g, ' ')
-//     .trim()
-//     .slice(0, 2500);
-// }
-
-// async function runCandidate(candidate, args = [], options = {}) {
-//   const timeout = options.timeout || YTDLP_TIMEOUT_MS;
-
-//   const result = await execFileAsync(
-//     candidate.file,
-//     [...candidate.baseArgs, ...args],
-//     {
-//       timeout,
-//       maxBuffer: 1024 * 1024 * 80,
-//       windowsHide: true,
-//     }
-//   );
-
-//   return result;
-// }
-
-// async function resolveYtDlp() {
-//   if (resolvedYtDlp) {
-//     return resolvedYtDlp;
-//   }
-
-//   const attempts = [];
-
-//   for (const command of getCandidates()) {
-//     const candidate = normalizeCandidate(command);
-
-//     if (!candidate) {
-//       continue;
-//     }
-
-//     if (
-//       candidate.raw.includes(path.sep) &&
-//       !fs.existsSync(candidate.file)
-//     ) {
-//       attempts.push({
-//         command: candidate.raw,
-//         ok: false,
-//         error: 'File does not exist.',
-//       });
-//       continue;
-//     }
-
-//     try {
-//       const result = await runCandidate(candidate, ['--version'], {
-//         timeout: 15000,
-//       });
-
-//       resolvedYtDlp = {
-//         ...candidate,
-//         version: String(result.stdout || '').trim(),
-//       };
-
-//       lastResolveReport = {
-//         ok: true,
-//         command: resolvedYtDlp.raw,
-//         version: resolvedYtDlp.version,
-//         attempts,
-//       };
-
-//       return resolvedYtDlp;
-//     } catch (error) {
-//       attempts.push({
-//         command: candidate.raw,
-//         ok: false,
-//         error: cleanErrorText(error),
-//       });
-//     }
-//   }
-
-//   lastResolveReport = {
-//     ok: false,
-//     command: null,
-//     version: null,
-//     attempts,
-//   };
-
-//   const details = attempts
-//     .map((item) => `${item.command}: ${item.error}`)
-//     .join(' | ');
-
-//   throw new Error(
-//     `yt-dlp is not available to the backend. Tried: ${details}`
-//   );
-// }
-
-// async function checkYtDlp() {
-//   try {
-//     const tool = await resolveYtDlp();
-
-//     return {
-//       ok: true,
-//       command: tool.raw,
-//       version: tool.version,
-//     };
-//   } catch (error) {
-//     return {
-//       ok: false,
-//       error: cleanErrorText(error),
-//       attempts: lastResolveReport?.attempts || [],
-//     };
-//   }
-// }
-
-// function parseJsonOutput(stdout) {
-//   const text = String(stdout || '').trim();
-
-//   if (!text) {
-//     throw new Error('yt-dlp returned empty response.');
-//   }
-
-//   try {
-//     return JSON.parse(text);
-//   } catch {
-//     const start = text.indexOf('{');
-//     const end = text.lastIndexOf('}');
-
-//     if (start >= 0 && end > start) {
-//       return JSON.parse(text.slice(start, end + 1));
-//     }
-
-//     throw new Error('yt-dlp did not return valid JSON.');
-//   }
-// }
-
-// async function runYtDlp(args, options = {}) {
-//   const tool = await resolveYtDlp();
-
-//   try {
-//     const result = await runCandidate(tool, args, options);
-//     return result;
-//   } catch (error) {
-//     const message = cleanErrorText(error);
-//     const finalError = new Error(message || 'yt-dlp command failed.');
-//     finalError.stderr = error?.stderr;
-//     finalError.stdout = error?.stdout;
-//     finalError.command = tool.raw;
-//     throw finalError;
-//   }
-// }
-
-// async function getVideoInfo(url) {
-//   const result = await runYtDlp(
-//     [
-//       url,
-//       '--dump-single-json',
-//       '--no-warnings',
-//       '--no-playlist',
-//       '--skip-download',
-//     ],
-//     {
-//       timeout: YTDLP_TIMEOUT_MS,
-//     }
-//   );
-
-//   return parseJsonOutput(result.stdout);
-// }
-
-// function buildDownloadArgs(url, options = {}) {
-//   const args = [
-//     url,
-//     '--no-warnings',
-//     '--no-playlist',
-//   ];
-
-//   if (options.output) {
-//     args.push('-o', options.output);
-//   }
-
-//   if (options.format) {
-//     args.push('-f', options.format);
-//   }
-
-//   if (options.windowsFilenames) {
-//     args.push('--windows-filenames');
-//   }
-
-//   if (options.restrictFilenames) {
-//     args.push('--restrict-filenames');
-//   }
-
-//   if (options.mergeOutputFormat) {
-//     args.push('--merge-output-format', options.mergeOutputFormat);
-//   }
-
-//   if (options.extractAudio) {
-//     args.push('--extract-audio');
-//   }
-
-//   if (options.audioFormat) {
-//     args.push('--audio-format', options.audioFormat);
-//   }
-
-//   if (options.audioQuality) {
-//     args.push('--audio-quality', String(options.audioQuality));
-//   }
-
-//   return args;
-// }
-
-// async function downloadWithYtDlp(url, options) {
-//   return runYtDlp(buildDownloadArgs(url, options), {
-//     timeout: YTDLP_TIMEOUT_MS,
-//   });
-// }
-
-// module.exports = {
-//   getVideoInfo,
-//   downloadWithYtDlp,
-//   checkYtDlp,
-// };
-
-
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -368,6 +52,7 @@ function getCandidates() {
   return [
     YTDLP_BIN,
     "./bin/yt-dlp",
+    "./node_modules/yt-dlp-exec/bin/yt-dlp",
     "yt-dlp",
     "python3 -m yt_dlp",
     "python -m yt_dlp",
@@ -377,12 +62,20 @@ function getCandidates() {
 }
 
 async function runTool(tool, args, options = {}) {
-  return execFileAsync(tool.file, [...tool.baseArgs, ...args], {
+  const task = execFileAsync(tool.file, [...tool.baseArgs, "--ignore-config", ...args], {
     timeout: options.timeout || YTDLP_TIMEOUT_MS,
-    maxBuffer: 1024 * 1024 * 100,
+    maxBuffer: 12 * 1024 * 1024,
     windowsHide: true,
     cwd: path.join(__dirname, "..", ".."),
+    env: { ...process.env, PYTHONIOENCODING: "utf-8" },
   });
+  if (options.snapshot) {
+    const input = task.child.stdin;
+    // The extractor may exit before consuming stdin. Its exit status is authoritative.
+    input.on("error", () => {});
+    input.end(options.snapshot);
+  }
+  return task;
 }
 
 async function resolveYtDlp() {
@@ -470,13 +163,25 @@ function parseJson(stdout) {
   }
 }
 
+let running = 0;
 async function runYtDlp(args, options = {}) {
+  if (running >= 2) throw Object.assign(new Error("Media worker busy"), { code: "MEDIA_BUSY" });
+  running++;
+  try {
+    return await execute(args, options);
+  } finally {
+    running--;
+  }
+}
+
+async function execute(args, options) {
   const tool = await resolveYtDlp();
 
   try {
     return await runTool(tool, args, options);
   } catch (error) {
     const finalError = new Error(cleanError(error));
+    finalError.timedOut = error?.killed === true;
     finalError.stderr = error?.stderr;
     finalError.stdout = error?.stdout;
     finalError.command = tool.raw;
@@ -485,24 +190,29 @@ async function runYtDlp(args, options = {}) {
 }
 
 async function getVideoInfo(url) {
-  const result = await runYtDlp(
-    [
-      "--dump-single-json",
-      "--no-warnings",
-      "--no-playlist",
-      "--skip-download",
-      url,
-    ],
-    {
-      timeout: YTDLP_TIMEOUT_MS,
-    }
-  );
-
-  return parseJson(result.stdout);
+  const args = [
+    "--dump-single-json", "--socket-timeout", "12",
+    "--extractor-retries", "1", "--no-warnings",
+    "--no-playlist", "--skip-download", url,
+  ];
+  const deadline = Date.now() + Math.min(YTDLP_TIMEOUT_MS, 50000);
+  const read = async () => {
+    const result = await runYtDlp(args, { timeout: Math.max(1, deadline - Date.now()) });
+    return parseJson(result.stdout);
+  };
+  try {
+    return await read();
+  } catch (error) {
+    // Retry only transient metadata failures, never a download or access denial.
+    const transient = /connection reset|timed out|temporary failure|HTTP Error 50[234]/i;
+    if (!transient.test(error.message) || deadline - Date.now() < 5000) throw error;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return read();
+  }
 }
 
 function buildDownloadArgs(url, options = {}) {
-  const args = ["--no-warnings", "--no-playlist"];
+  const args = ["--no-warnings", "--no-playlist", "--no-progress", "--no-mtime", "--socket-timeout", "15", "--retries", "2"];
 
   if (options.format) {
     args.push("-f", options.format);
@@ -513,7 +223,7 @@ function buildDownloadArgs(url, options = {}) {
   }
 
   if (options.mergeOutputFormat) {
-    args.push("--merge-output-format", options.mergeOutputFormat);
+    args.push("--merge-output-format", options.mergeOutputFormat, "--remux-video", "mp4");
   }
 
   if (options.extractAudio) {
@@ -532,13 +242,15 @@ function buildDownloadArgs(url, options = {}) {
     args.push("--windows-filenames");
   }
 
-  args.push(url);
+  if (options.snapshot) args.push("--load-info-json", "-");
+  else args.push(url);
 
   return args;
 }
 
 async function downloadWithYtDlp(url, options = {}) {
   return runYtDlp(buildDownloadArgs(url, options), {
+    snapshot: options.snapshot,
     timeout: YTDLP_TIMEOUT_MS,
   });
 }

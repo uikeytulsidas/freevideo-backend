@@ -21,8 +21,8 @@ function clampAudioBitrate(value) {
 }
 
 function secondsToTime(seconds) {
-  const total = Number(seconds || 0);
-  if (!total) return 'Duration unavailable';
+  const total = Math.floor(Number(seconds));
+  if (!Number.isFinite(total) || total < 0 || !seconds) return 'Duration unavailable';
 
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);

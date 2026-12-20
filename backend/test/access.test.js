@@ -13,13 +13,19 @@ test('local analysis, verification, download and file access', async t => {
   process.env.ANALYSIS_RATE_LIMIT = '20';
   process.env.API_RATE_LIMIT = '60';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freevideo-test-'));
-  const file = path.join(dir, 'sample.mp4');
-  fs.writeFileSync(file, 'fixture');
-  t.after(() => { fs.unlinkSync(file); fs.rmdirSync(dir); });
+  let file;
+  t.after(() => { if (file && fs.existsSync(file)) fs.unlinkSync(file); fs.rmdirSync(dir); });
   const service = require('../src/services/ytdlp.service');
-  t.mock.method(service, 'getVideoInfo', async () => ({ title: 'Sample', duration: 5, formats: [] }));
-  t.mock.method(service, 'downloadWithYtDlp', async () => {});
-  t.mock.method(require('../src/utils/file'), 'findDownloadedFile', async () => file);
+  const analyzeMedia = t.mock.method(service, 'getVideoInfo', async () => ({
+    _type: 'video', title: 'Sample', duration: 10.382, formats: [],
+  }));
+  const prepareMedia = t.mock.method(service, 'downloadWithYtDlp', async (_url, options) => {
+    file = options.output.replace('%(ext)s', 'mp4');
+    assert.equal(path.dirname(file), dir);
+    fs.writeFileSync(file, 'fixture');
+  });
+  const config = require('../src/config');
+  config.DOWNLOAD_DIR = dir;
   const app = require('../src/app');
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -47,13 +53,19 @@ test('local analysis, verification, download and file access', async t => {
   const analyze = () => post('info', { ...body, turnstileToken: 'fixture' });
   const info = await analyze();
   assert.equal(info.status, 200);
-  const { downloadTicket } = await info.json();
+  const { downloadTicket, duration } = await info.json();
+  assert.equal(duration, '0:10');
   assert.ok(downloadTicket);
   const request = { ...body, downloadTicket };
   assert.equal((await post('download', body)).status, 403);
   assert.equal((await post('download', { ...request, quality: '480' })).status, 403);
   const download = await post('download', request);
   assert.equal(download.status, 200);
+  assert.equal(analyzeMedia.mock.callCount(), 1);
+  assert.equal(prepareMedia.mock.callCount(), 1);
+  const options = prepareMedia.mock.calls[0].arguments[1];
+  assert.equal(JSON.parse(options.snapshot.toString()).title, 'Sample');
+  assert.ok(!path.basename(options.output).includes('Sample'));
   const { downloadUrl } = await download.json();
   assert.match(downloadUrl, /^\/api\/file\/[a-f0-9-]+$/);
   assert.equal((await post('download', request)).status, 403);

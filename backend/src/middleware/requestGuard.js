@@ -4,11 +4,24 @@ const { validatePublicUrl } = require('../utils/urlValidator');
 // Tickets are local to the worker that prepares and serves the files.
 const tickets = new Map();
 const lifetime = 5 * 60 * 1000;
+// Only server-produced metadata is retained. Keep the cache bounded separately
+// from the ticket count and fall back to normal URL extraction on a cache miss.
+const snapshots = new Map();
+let retainedBytes = 0;
+function takeSnapshot(key) {
+  const value = snapshots.get(key);
+  if (value) {
+    retainedBytes -= value.length;
+    snapshots.delete(key);
+  }
+  return value;
+}
 function prune() {
   const now = Date.now();
   for (const [key, ticket] of tickets) {
     if (ticket.until > now) break;
     tickets.delete(key);
+    takeSnapshot(key);
   }
 }
 setInterval(prune, 60000).unref();
@@ -55,11 +68,28 @@ async function verifyVisitor(req, res, next) {
   next();
 }
 
-function issueTicket(req) {
+function issueTicket(req, info, qualityTag) {
   prune();
-  if (tickets.size >= 5000) tickets.delete(tickets.keys().next().value);
+  if (tickets.size >= 5000) {
+    const oldest = tickets.keys().next().value;
+    tickets.delete(oldest);
+    takeSnapshot(oldest);
+  }
   const key = randomBytes(32).toString('base64url');
-  tickets.set(key, { fingerprint: fingerprint(req), until: Date.now() + lifetime });
+  tickets.set(key, {
+    fingerprint: fingerprint(req), until: Date.now() + lifetime,
+    title: String(info.title || 'video').slice(0, 180), qualityTag,
+  });
+  if (info._type === 'video' || (!info._type && info.formats?.length)) {
+    const snapshot = Buffer.from(JSON.stringify(info));
+    if (snapshot.length <= 2 * 1024 * 1024) {
+      while (retainedBytes + snapshot.length > 12 * 1024 * 1024) {
+        takeSnapshot(snapshots.keys().next().value);
+      }
+      snapshots.set(key, snapshot);
+      retainedBytes += snapshot.length;
+    }
+  }
   return key;
 }
 
@@ -74,6 +104,9 @@ function requireTicket(req, res, next) {
     });
   }
   tickets.delete(key);
+  res.locals.media = {
+    title: ticket.title, qualityTag: ticket.qualityTag, snapshot: takeSnapshot(key),
+  };
   next();
 }
 

@@ -26,7 +26,6 @@ const {
 const {
   safeFileName,
   buildDownloadFileName,
-  findDownloadedFile,
   fileExists,
 } = require('../utils/file');
 
@@ -39,6 +38,23 @@ const {
 const files = new Map();
 const ttlMinutes = Number.isFinite(FILE_TTL_MINUTES) && FILE_TTL_MINUTES > 0
   ? Math.min(FILE_TTL_MINUTES, 60) : 60;
+
+function mediaFailure(res, stage, error) {
+  // Don't log source links, command lines, private media URLs or verification data.
+  const reason = String(error?.message || '');
+  const timeout = error?.timedOut || /timed? out/i.test(reason);
+  const busy = error?.code === 'MEDIA_BUSY';
+  const unavailable = /not available|not installed|ffmpeg.*not found/i.test(reason);
+  const source = /unsupported url|no video|private video|login required|not a video|no formats/i.test(reason);
+  const status = busy || unavailable ? 503 : timeout ? 504 : source ? 422 : 502;
+  const category = busy ? 'busy' : timeout ? 'timeout' : unavailable ? 'tool' : source ? 'source' : 'processing';
+  console.warn('[media]', { stage, category, status });
+  if (busy) res.set('Retry-After', '10');
+  return res.status(status).json({
+    success: false, code: category,
+    message: source ? 'No supported public video was found.' : 'Could not process this video. Please try again later.',
+  });
+}
 
 function healthCheck(_req, res) {
   res.json({ success: true, status: 'ok' });
@@ -81,7 +97,7 @@ async function analyzeVideo(req, res) {
 
     return res.json({
       success: true,
-      downloadTicket: issueTicket(req),
+      downloadTicket: issueTicket(req, info, selectedQualityTag),
       platform: detectPlatform(validation.hostname, info.extractor_key || info.extractor),
       title: info.title || 'Public video detected',
       thumbnail: info.thumbnail || '',
@@ -106,10 +122,7 @@ async function analyzeVideo(req, res) {
         'Only public videos you own or have permission to download are supported. Private, login-only, and DRM-protected content is not supported.',
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: 'Could not analyze this video. Make sure the URL is public and supported.',
-    });
+    return mediaFailure(res, 'analysis', error);
   }
 }
 
@@ -130,24 +143,23 @@ async function prepareDownload(req, res) {
     const quality = clampQuality(req.body.quality);
     const audioQuality = clampAudioBitrate(req.body.audioQuality || 320);
 
-    const info = await getVideoInfo(validation.url);
-
-    const qualityTag = getSelectedQualityTag(info, format, quality, audioQuality);
+    const { title, qualityTag, snapshot } = res.locals.media;
     const id = uuidv4();
 
-    const cleanTitle = safeFileName(info.title || 'video', 130);
+    const cleanTitle = safeFileName(title, 130);
     const displayFilename = buildDownloadFileName(
       cleanTitle,
       qualityTag,
       format === 'mp3' ? 'mp3' : 'mp4'
     );
 
-    const storageBaseName = safeFileName(`${cleanTitle}_${qualityTag}`, 170);
-    const prefix = `${id}-${storageBaseName}`;
+    // Keep user titles and template characters out of filesystem paths.
+    const prefix = id;
     const outputTemplate = path.join(DOWNLOAD_DIR, `${prefix}.%(ext)s`);
 
     const options = {
       output: outputTemplate,
+      snapshot,
       noWarnings: true,
       noPlaylist: true,
       restrictFilenames: false,
@@ -165,9 +177,9 @@ async function prepareDownload(req, res) {
 
     await downloadWithYtDlp(validation.url, options);
 
-    const downloadedPath = await findDownloadedFile(prefix);
+    const downloadedPath = path.join(DOWNLOAD_DIR, `${prefix}.${format}`);
 
-    if (!downloadedPath) {
+    if (!(await fileExists(downloadedPath))) {
       return res.status(500).json({
         success: false,
         message: 'Download finished, but file was not found.',
@@ -185,11 +197,7 @@ async function prepareDownload(req, res) {
       expiresInMinutes: ttlMinutes,
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message:
-        'Could not prepare download. Check the video or try another format.',
-    });
+    return mediaFailure(res, 'download', error);
   }
 }
 
