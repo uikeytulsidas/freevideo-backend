@@ -67,7 +67,11 @@ function requireTicket(req, res, next) {
   const key = req.body.downloadTicket;
   const ticket = tickets.get(key);
   if (!ticket || ticket.until <= Date.now() || ticket.fingerprint !== fingerprint(req)) {
-    return res.status(403).json({ success: false, message: 'Analyze this video again before downloading.' });
+    return res.status(403).json({
+      success: false,
+      code: 'DOWNLOAD_TICKET_INVALID',
+      message: 'Analyze this video again before downloading.',
+    });
   }
   tickets.delete(key);
   next();
