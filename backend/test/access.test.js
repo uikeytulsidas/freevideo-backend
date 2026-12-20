@@ -73,13 +73,29 @@ test('local analysis, verification, download and file access', async t => {
   assert.equal(await fileResponse.text(), 'fixture');
   assert.equal(fileResponse.headers.get('cache-control'), 'private, no-store');
   assert.equal((await localFetch(root + '/api/file/unknown')).status, 404);
-  const expired = await (await analyze()).json();
+  fs.unlinkSync(file);
+  const delayed = await (await analyze()).json();
   const now = Date.now();
   const clock = t.mock.method(Date, 'now', () => now + 301000);
-  assert.equal((await post('download', { ...body, downloadTicket: expired.downloadTicket })).status, 403);
+  assert.equal((await post('download', { ...body, downloadTicket: delayed.downloadTicket })).status, 200);
+  assert.equal(prepareMedia.mock.calls[1].arguments[1].snapshot, undefined);
   clock.mock.mockImplementation(() => now + 3660000);
   assert.equal((await localFetch(root + downloadUrl)).status, 404);
   clock.mock.restore();
-  assert.equal((await post('download', body)).status, 403);
+  assert.equal((await post('download', { ...body, downloadTicket: delayed.downloadTicket })).status, 403);
   assert.equal((await post('download', body)).status, 429);
+});
+
+
+test('a network change preserves an unused ticket but never allows replay', () => {
+  const { issueTicket, requireTicket } = require('../src/middleware/requestGuard');
+  const req = { get: () => 'https://freevideo.in', ip: '192.0.2.1',
+    body: { url: 'https://www.facebook.com/reel/sample/', format: 'mp4', quality: '720', audioQuality: '320' } };
+  req.body.downloadTicket = issueTicket(req, { title: 'Sample' }, '720p');
+  req.ip = '198.51.100.1';
+  let accepted = 0;
+  const res = { locals: {}, status(code) { assert.equal(code, 403); return this; }, json() {} };
+  requireTicket(req, res, () => accepted++);
+  requireTicket(req, res, () => accepted++);
+  assert.equal(accepted, 1);
 });
