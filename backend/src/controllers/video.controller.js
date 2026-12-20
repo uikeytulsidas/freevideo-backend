@@ -1,5 +1,6 @@
 const { issueTicket } = require('../middleware/requestGuard');
 const path = require('path');
+const { createHash } = require('node:crypto');
 const { v4: uuidv4 } = require('uuid');
 
 const {
@@ -38,6 +39,58 @@ const {
 const files = new Map();
 const ttlMinutes = Number.isFinite(FILE_TTL_MINUTES) && FILE_TTL_MINUTES > 0
   ? Math.min(FILE_TTL_MINUTES, 60) : 60;
+
+// Keep recent results only on this worker. Verification, ticket consumption
+// and rate limiting always run before a cached result is considered.
+const recent = new Map();
+const inflight = new Map();
+const cacheMs = 120000;
+
+function mediaKey(req, url, ...options) {
+  return createHash('sha256').update(JSON.stringify([
+    req.get('Origin'), req.ip, url, ...options,
+  ])).digest('hex');
+}
+
+function remember(key, value) {
+  if (recent.size >= 32) recent.delete(recent.keys().next().value);
+  const entry = { value, until: Date.now() + cacheMs };
+  recent.set(key, entry);
+  setTimeout(() => {
+    if (recent.get(key) === entry) recent.delete(key);
+  }, cacheMs).unref();
+}
+
+function lookup(key) {
+  const entry = recent.get(key);
+  return entry && entry.until > Date.now() ? entry.value : null;
+}
+
+async function analyzeOnce(key, url) {
+  const saved = lookup(key);
+  if (saved) return JSON.parse(saved);
+  if (inflight.has(key)) return inflight.get(key);
+  const job = getVideoInfo(url).then(info => {
+    const json = JSON.stringify(info);
+    if (!info.is_live && Buffer.byteLength(json) <= 256 * 1024) remember(key, json);
+    return info;
+  }).finally(() => inflight.delete(key));
+  inflight.set(key, job);
+  return job;
+}
+
+function servePrepared(res, file) {
+  const handle = uuidv4();
+  const remaining = file.expires - Date.now();
+  files.set(handle, file);
+  setTimeout(() => files.delete(handle), remaining).unref();
+  return res.json({
+    success: true,
+    filename: file.displayFilename,
+    downloadUrl: `/api/file/${handle}`,
+    expiresInMinutes: Math.ceil(remaining / 60000),
+  });
+}
 
 function mediaFailure(res, stage, error) {
   if (error?.code === 'AUDIO_MISSING') {
@@ -85,7 +138,8 @@ async function analyzeVideo(req, res) {
     const requestedQuality = clampQuality(req.body.quality || 720);
     const requestedAudioQuality = clampAudioBitrate(req.body.audioQuality || 320);
 
-    const info = await getVideoInfo(validation.url);
+    const key = mediaKey(req, validation.url);
+    const info = await analyzeOnce(key, validation.url);
 
     const selectedSize = getSelectedFileSize(
       info,
@@ -150,6 +204,11 @@ async function prepareDownload(req, res) {
     const audioQuality = clampAudioBitrate(req.body.audioQuality || 320);
 
     const { title, qualityTag, snapshot } = res.locals.media;
+    const fileKey = mediaKey(req, validation.url, format, format === 'mp3' ? audioQuality : quality);
+    const ready = lookup(fileKey);
+    if (ready && ready.expires > Date.now() + 15000 && await fileExists(ready.downloadedPath)) {
+      return servePrepared(res, ready);
+    }
     const id = uuidv4();
 
     const cleanTitle = safeFileName(title, 130);
@@ -193,17 +252,12 @@ async function prepareDownload(req, res) {
       });
     }
 
-    const handle = uuidv4();
-    const ttl = ttlMinutes * 60000;
-    files.set(handle, { downloadedPath, displayFilename, expires: Date.now() + ttl });
-    setTimeout(() => files.delete(handle), ttl).unref();
-    return res.json({
-      success: true,
-      filename: displayFilename,
-      downloadUrl: `/api/file/${handle}`,
-      expiresInMinutes: ttlMinutes,
-    });
+    const file = { downloadedPath, displayFilename, expires: Date.now() + ttlMinutes * 60000 };
+    remember(fileKey, file);
+    return servePrepared(res, file);
   } catch (error) {
+    // Do not keep serving source metadata after a preparation failure.
+    recent.delete(mediaKey(req, new URL(req.body.url).toString()));
     return mediaFailure(res, 'download', error);
   }
 }

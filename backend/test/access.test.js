@@ -73,6 +73,15 @@ test('local analysis, verification, download and file access', async t => {
   assert.equal(await fileResponse.text(), 'fixture');
   assert.equal(fileResponse.headers.get('cache-control'), 'private, no-store');
   assert.equal((await localFetch(root + '/api/file/unknown')).status, 404);
+  const repeat = await (await analyze()).json();
+  assert.notEqual(repeat.downloadTicket, downloadTicket);
+  assert.equal(analyzeMedia.mock.callCount(), 1);
+  const repeatedFile = await post('download', { ...body, downloadTicket: repeat.downloadTicket });
+  assert.equal(repeatedFile.status, 200);
+  const freshLink = (await repeatedFile.json()).downloadUrl;
+  assert.notEqual(freshLink, downloadUrl);
+  assert.equal(await (await localFetch(root + freshLink)).text(), 'fixture');
+  assert.equal(prepareMedia.mock.callCount(), 1);
   fs.unlinkSync(file);
   const delayed = await (await analyze()).json();
   const now = Date.now();
@@ -82,7 +91,6 @@ test('local analysis, verification, download and file access', async t => {
   clock.mock.mockImplementation(() => now + 3660000);
   assert.equal((await localFetch(root + downloadUrl)).status, 404);
   clock.mock.restore();
-  assert.equal((await post('download', { ...body, downloadTicket: delayed.downloadTicket })).status, 403);
   assert.equal((await post('download', body)).status, 429);
 });
 

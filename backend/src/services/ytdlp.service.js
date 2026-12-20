@@ -81,7 +81,14 @@ async function runTool(tool, args, options = {}) {
   return task;
 }
 
-async function resolveYtDlp() {
+let resolving;
+function resolveYtDlp() {
+  if (cachedTool) return Promise.resolve(cachedTool);
+  if (!resolving) resolving = discoverTool().finally(() => { resolving = null; });
+  return resolving;
+}
+
+async function discoverTool() {
   if (cachedTool) {
     return cachedTool;
   }
@@ -172,7 +179,14 @@ async function runYtDlp(args, options = {}) {
   running++;
   try {
     const result = await execute(args, options);
-    if (options.mp4Path) await ensureAudio(options.mp4Path);
+    if (options.mp4Path) {
+      try {
+        await ensureAudio(options.mp4Path);
+      } catch (error) {
+        if (error.code !== "AUDIO_MISSING" || !options.snapshot) throw error;
+        await attachSeparateAudio(options.mp4Path, options.snapshot);
+      }
+    }
     return result;
   } finally {
     running--;
@@ -217,7 +231,7 @@ async function getVideoInfo(url) {
 }
 
 function buildDownloadArgs(url, options = {}) {
-  const args = ["--no-warnings", "--no-playlist", "--no-progress", "--no-mtime", "--socket-timeout", "15", "--retries", "2"];
+  const args = ["--concurrent-fragments", "3", "--no-warnings", "--no-playlist", "--no-progress", "--no-mtime", "--socket-timeout", "15", "--retries", "2"];
 
   if (options.format) {
     args.push("-f", options.format);
@@ -277,6 +291,30 @@ async function ensureAudio(file) {
     await fs.promises.rename(output, file);
   } finally {
     await fs.promises.rm(output, { force: true });
+  }
+}
+
+// Some combined Facebook formats are video-only despite their metadata.
+// Keep the existing picture and fetch only the separate audio when offered.
+async function attachSeparateAudio(file, snapshot) {
+  const formats = JSON.parse(snapshot.toString()).formats || [];
+  if (!formats.some(f => f.vcodec === "none" && f.acodec && f.acodec !== "none")) {
+    throw Object.assign(new Error("Audio stream missing"), { code: "AUDIO_MISSING" });
+  }
+  const audio = file + ".sound";
+  const output = file + ".merged.mp4";
+  try {
+    await execute(["--no-playlist", "--no-progress", "--no-part", "--socket-timeout", "12",
+      "--retries", "1", "-f", "ba[ext=m4a]/ba", "-o", audio, "--load-info-json", "-"],
+      { snapshot, timeout: Math.min(60000, YTDLP_TIMEOUT_MS) });
+    await execFileAsync(ffmpeg, [
+      "-nostdin", "-v", "error", "-i", file, "-i", audio, "-map", "0:v:0", "-map", "1:a:0",
+      "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output,
+    ], { windowsHide: true, timeout: YTDLP_TIMEOUT_MS });
+    await ensureAudio(output);
+    await fs.promises.rename(output, file);
+  } finally {
+    await Promise.all([audio, output].map(p => fs.promises.rm(p, { force: true })));
   }
 }
 
